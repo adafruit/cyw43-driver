@@ -39,6 +39,11 @@
 #define WIFI_JOIN_STATE_KEYED   (0x0800)
 #define WIFI_JOIN_STATE_ALL     (0x0e01)
 
+// How many times to retry an aborted association before giving up.
+#ifndef CYW43_ASSOC_RETRIES
+#define CYW43_ASSOC_RETRIES (5)
+#endif
+
 #define CYW43_STA_IS_ACTIVE(self) (((self)->itf_state >> CYW43_ITF_STA) & 1)
 #define CYW43_AP_IS_ACTIVE(self) (((self)->itf_state >> CYW43_ITF_AP) & 1)
 
@@ -380,6 +385,15 @@ void cyw43_cb_process_async_event(void *cb_data, const cyw43_async_event_t *ev) 
             CYW43_DEBUG("auth error status %u\n", (unsigned int)ev->status);
             self->wifi_join_state = WIFI_JOIN_STATE_BADAUTH;
         }
+    } else if (ev->event_type == CYW43_EV_ASSOC) {
+        if (ev->status == CYW43_STATUS_ABORT && ev->interface == CYW43_ITF_STA
+            && self->wifi_join_state == (WIFI_JOIN_STATE_ACTIVE | WIFI_JOIN_STATE_AUTH)
+            && self->assoc_retries > 0) {
+            // Authenticated, but the association was aborted, retry
+            self->assoc_retries -= 1;
+            self->pend_rejoin = true;
+            cyw43_schedule_internal_poll_dispatch(cyw43_poll_func);
+        }
     } else if (ev->event_type == CYW43_EV_DEAUTH_IND) {
         if (ev->status == 0 && ev->reason == 2) {
             // Deauth, probably because password was wrong; disassociate
@@ -657,6 +671,7 @@ int cyw43_wifi_join(cyw43_t *self, size_t ssid_len, const uint8_t *ssid, size_t 
         // Wait for responses: EV_AUTH, EV_LINK, EV_SET_SSID, EV_PSK_SUP
         // Will get EV_DEAUTH_IND if password is invalid
         self->wifi_join_state = WIFI_JOIN_STATE_ACTIVE;
+        self->assoc_retries = CYW43_ASSOC_RETRIES;
 
         if (auth_type == CYW43_AUTH_OPEN) {
             // For open security we don't need EV_PSK_SUP, so set that flag indicator now
